@@ -1,0 +1,49 @@
+name: Backup BD
+
+# Respaldo lógico diario de la base de datos (Capítulo XIII, sección 13.2).
+# 08:00 UTC = 03:00 hora de Perú. También se puede ejecutar a mano desde Actions.
+on:
+  schedule:
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Generar respaldo de la base de datos
+        env:
+          DB_HOST: ${{ secrets.BACKUP_DB_HOST }}
+          DB_PORT: ${{ secrets.BACKUP_DB_PORT }}
+          DB_NAME: ${{ secrets.BACKUP_DB_NAME }}
+          DB_USER: ${{ secrets.BACKUP_DB_USER }}
+          MYSQL_PWD: ${{ secrets.BACKUP_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          FECHA=$(TZ=America/Lima date +%Y-%m-%d_%H%M)
+          echo "FECHA=$FECHA" >> "$GITHUB_ENV"
+          mysqldump --host="$DB_HOST" --port="$DB_PORT" --user="$DB_USER" \
+            --ssl-mode=REQUIRED --single-transaction --set-gtid-purged=OFF \
+            --no-tablespaces --routines --triggers "$DB_NAME" | gzip -9 > respaldo.sql.gz
+          test -s respaldo.sql.gz
+
+      - name: Cifrar respaldo (AES-256)
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          gpg --batch --yes --pinentry-mode loopback --passphrase "$BACKUP_PASSPHRASE" \
+            --symmetric --cipher-algo AES256 -o "respaldo_${FECHA}.sql.gz.gpg" respaldo.sql.gz
+          rm -f respaldo.sql.gz
+
+      - name: Guardar respaldo cifrado (30 días)
+        uses: actions/upload-artifact@v4
+        with:
+          name: respaldo-bd-${{ env.FECHA }}
+          path: respaldo_*.sql.gz.gpg
+          retention-days: 30
+          if-no-files-found: error
